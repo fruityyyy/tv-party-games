@@ -114,7 +114,9 @@
           <option>1</option><option>2</option><option>3</option><option>4</option>
         </select>
       </div>
+      <p class="muted" id="unevenHint" style="text-align:center;margin:14px 0 0;display:none"></p>
       <div class="actions" style="margin-top:16px">
+        <button id="addBot">+ Add bot</button>
         <button id="autoTeams">Shuffle teams</button>
         <button class="primary" id="start">Start game</button>
       </div>
@@ -250,17 +252,22 @@
       $('playerRows').innerHTML = state.players.map((p) => `
         <div class="row">
           <span class="dot" style="background:${teamOf(p.team).color}"></span>
-          <span class="name">${esc(p.name)}${p.admin ? '<span class="tag">admin</span>' : ''}${p.connected ? '' : ' <span class="muted">(offline)</span>'}</span>
+          <span class="name">${p.bot ? '🤖 ' : ''}${esc(p.name)}${p.admin ? '<span class="tag">admin</span>' : ''}${p.connected ? '' : ' <span class="muted">(offline)</span>'}</span>
           <select data-team="${p.id}">${state.teams.map((t) => `<option value="${t.id}" ${t.id === p.team ? 'selected' : ''}>${t.name}</option>`).join('')}</select>
-          ${p.id === me.id ? '' : `<button class="small" data-admin="${p.id}" title="Make admin">★</button><button class="small danger" data-kick="${p.id}" title="Remove">✕</button>`}
+          ${p.id === me.id ? '' : `${p.bot ? '' : `<button class="small" data-admin="${p.id}" title="Make admin">★</button>`}<button class="small danger" data-kick="${p.id}" title="Remove">✕</button>`}
         </div>`).join('');
       for (const b of document.querySelectorAll('[data-teams]')) b.classList.toggle('on', +b.dataset.teams === state.teamCount);
+      const sizes = state.teams.map((t) => state.players.filter((p) => p.team === t.id).length);
+      const uneven = sizes.some((n) => n !== sizes[0]);
+      $('unevenHint').style.display = uneven ? '' : 'none';
+      $('unevenHint').textContent = `Teams are uneven (${sizes.join(' / ')}). Add a bot to fill the empty seat.`;
+      $('addBot').classList.toggle('primary', uneven);
       $('handSize').value = String(state.handSize);
       $('sequences').value = String(state.sequencesSetting);
     } else {
       $('guestRows').innerHTML = state.players.map((p) => `
         <div class="row"><span class="dot" style="background:${teamOf(p.team).color}"></span>
-        <span class="name">${esc(p.name)}${p.admin ? '<span class="tag">admin</span>' : ''}${p.id === me.id ? ' (you)' : ''}</span></div>`).join('');
+        <span class="name">${p.bot ? '🤖 ' : ''}${esc(p.name)}${p.admin ? '<span class="tag">admin</span>' : ''}${p.id === me.id ? ' (you)' : ''}</span></div>`).join('');
       const admin = state.players.find((p) => p.admin);
       $('waitText').textContent = `Waiting for ${admin ? admin.name : 'the admin'} to start the game…`;
     }
@@ -392,7 +399,7 @@
     const b = e.target.closest('button');
     if (!b) return;
     const p = state.players.find((x) => x.id === (b.dataset.kick || b.dataset.admin));
-    if (b.dataset.kick && confirm(`Remove ${p.name} from the table?`)) socket.emit('admin:kick', p.id);
+    if (b.dataset.kick && (p.bot || confirm(`Remove ${p.name} from the table?`))) socket.emit('admin:kick', p.id);
     if (b.dataset.admin && confirm(`Make ${p.name} the admin? You'll lose admin controls.`)) socket.emit('admin:makeAdmin', p.id);
   });
   for (const b of document.querySelectorAll('[data-teams]'))
@@ -400,6 +407,7 @@
   $('handSize').addEventListener('change', (e) => socket.emit('admin:handSize', e.target.value === 'auto' ? 'auto' : +e.target.value));
   $('sequences').addEventListener('change', (e) => socket.emit('admin:sequences', e.target.value === 'auto' ? 'auto' : +e.target.value));
   $('autoTeams').addEventListener('click', () => socket.emit('admin:autoTeams'));
+  $('addBot').addEventListener('click', () => socket.emit('admin:addBot'));
   $('start').addEventListener('click', () => socket.emit('admin:start'));
   $('leave').addEventListener('click', () => {
     if (!confirm('Leave the table?')) return;

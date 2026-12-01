@@ -69,10 +69,23 @@ function sync(room) {
   io.to(room.tv).emit('state', pub);
   for (const p of game.players.values())
     for (const s of rooms.socketsOf(room, p.id)) s.emit('state', { ...pub, ...game.privateState(p.id) });
+  scheduleBot(room);
+}
+
+// When it's a bot's turn, play it one step at a time with short pauses so the TV shows the move.
+function scheduleBot(room) {
+  const { game } = room;
+  const cur = game.players.get(game.currentPlayerId);
+  if (!cur?.bot || room.botTimer) return;
+  room.botTimer = setTimeout(() => {
+    room.botTimer = null;
+    try { game.botStep(cur.id); } catch (e) { console.error(e); }
+    sync(room);
+  }, game.pending ? 1200 : 1500);
 }
 
 function refreshConnected(room) {
-  for (const p of room.game.players.values()) p.connected = rooms.socketsOf(room, p.id).length > 0;
+  for (const p of room.game.players.values()) p.connected = p.bot || rooms.socketsOf(room, p.id).length > 0;
 }
 
 io.on('connection', (socket) => {
@@ -112,6 +125,7 @@ io.on('connection', (socket) => {
   on('admin:handSize', (v) => game.setHandSize(pid(), v));
   on('admin:sequences', (v) => game.setSequences(pid(), v));
   on('admin:autoTeams', () => game.autoTeams(pid()));
+  on('admin:addBot', () => game.addBot(pid()));
   on('admin:kick', (playerId) => {
     game.kick(pid(), playerId);
     for (const s of rooms.socketsOf(room, playerId)) { s.emit('kicked'); s.data.playerId = null; }

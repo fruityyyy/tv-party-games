@@ -95,17 +95,27 @@ class Game {
 
   // ---------- lobby ----------
 
-  join(name) {
+  join(name, bot = false) {
     name = String(name || '').trim().slice(0, 16);
     if (!name) throw new GameError('Enter a name');
     if (this.phase !== 'lobby') throw new GameError('A game is in progress. Wait for the next round.');
     if (this.players.size >= MAX_PLAYERS) throw new GameError('The table is full (12 players)');
     const id = crypto.randomUUID();
     const token = crypto.randomBytes(16).toString('hex');
-    const p = { id, token, name, team: this.smallestTeam(), hand: [], connected: true, joinedAt: Date.now() };
+    const p = { id, token, name, bot, team: this.smallestTeam(), hand: [], connected: true, joinedAt: Date.now() };
     this.players.set(id, p);
-    if (!this.adminId) this.adminId = id;
+    if (!this.adminId && !bot) this.adminId = id;
     return p;
+  }
+
+  // A computer player that fills a seat, e.g. when an odd number of people want to play.
+  addBot(pid) {
+    this.requireAdmin(pid);
+    this.requireLobby();
+    const names = new Set([...this.players.values()].map((p) => p.name));
+    let n = 1;
+    while (names.has(`Bot ${n}`)) n++;
+    return this.join(`Bot ${n}`, true);
   }
 
   byToken(token) {
@@ -180,14 +190,16 @@ class Game {
 
   makeAdmin(pid, targetId) {
     this.requireAdmin(pid);
-    if (!this.players.has(targetId)) throw new GameError('No such player');
+    const p = this.players.get(targetId);
+    if (!p) throw new GameError('No such player');
+    if (p.bot) throw new GameError("A bot can't be the admin");
     this.adminId = targetId;
   }
 
   leave(pid) {
     if (this.phase === 'playing') throw new GameError('You can leave after the game');
     this.players.delete(pid);
-    if (this.adminId === pid) this.adminId = this.players.keys().next().value || null;
+    if (this.adminId === pid) this.adminId = [...this.players.values()].find((p) => !p.bot)?.id || null;
   }
 
   // ---------- game flow ----------
@@ -406,6 +418,71 @@ class Game {
     return found;
   }
 
+  // ---------- bot ----------
+
+  // How much a chip of `team` on (r, c) helps it: every open line of five through the cell
+  // scores more the more of it the team already holds. A finished line scores hugely.
+  lineValue(r, c, team) {
+    const W = [0, 1, 4, 20, 120, 10000];
+    let v = 0;
+    for (const [dr, dc] of DIRS)
+      for (let k = -4; k <= 0; k++) {
+        let mine = 0, open = true;
+        for (let i = 0; i < 5 && open; i++) {
+          const a = r + (k + i) * dr, b = c + (k + i) * dc;
+          if (a < 0 || a > 9 || b < 0 || b > 9) open = false;
+          else if (a === r && b === c) continue;
+          else if (this.owns(a, b, team)) mine++;
+          else if (this.chips[a][b]) open = false;
+        }
+        if (open) v += W[mine + 1];
+      }
+    return v;
+  }
+
+  // Value of putting `team`'s chip on an empty cell: its own lines plus the lines it blocks.
+  spotValue(r, c, team) {
+    let v = this.lineValue(r, c, team);
+    for (const t of this.activeTeams) if (t.id !== team) v += this.lineValue(r, c, t.id) * 0.8;
+    return v;
+  }
+
+  bestMove(p) {
+    let best = null;
+    p.hand.forEach((card, cardIndex) => {
+      const type = jackType(card);
+      for (const [r, c] of this.legalTargets(card, p.team)) {
+        let score;
+        if (type === 'remove') {
+          // Worth it only when the chip is part of a dangerous line.
+          const owner = this.chips[r][c];
+          this.chips[r][c] = null;
+          score = this.lineValue(r, c, owner) - 100;
+          this.chips[r][c] = owner;
+        } else {
+          score = this.spotValue(r, c, p.team) - (type === 'wild' ? 60 : 0); // save wild jacks
+        }
+        score += Math.random(); // break ties so the bot isn't predictable
+        if (!best || score > best.score) best = { cardIndex, target: [r, c], score };
+      }
+    });
+    return best;
+  }
+
+  // One step of a bot's turn: swap a dead card, choose a card, then place it.
+  // The server calls this with a pause between steps so people can follow along on the TV.
+  botStep(id) {
+    const p = this.players.get(id);
+    if (!p?.bot || this.currentPlayerId !== id) return;
+    if (this.pending) return this.place(id);
+    const dead = p.hand.findIndex((card) => this.isDead(card));
+    if (dead >= 0 && !this.deadUsed) return this.swapDead(id, dead);
+    const move = this.bestMove(p);
+    if (!move) return this.skip(id);
+    this.commit(id, move.cardIndex);
+    this.pending.cursor = move.target;
+  }
+
   // ---------- views ----------
 
   publicState() {
@@ -416,7 +493,7 @@ class Game {
     const seat = (id) => this.order.indexOf(id);
     const players = [...this.players.values()]
       .sort((a, b) => (this.order.length ? seat(a.id) - seat(b.id) : a.joinedAt - b.joinedAt))
-      .map((p) => ({ id: p.id, name: p.name, team: p.team, connected: p.connected, cards: p.hand.length, admin: p.id === this.adminId }));
+      .map((p) => ({ id: p.id, name: p.name, team: p.team, connected: p.connected, cards: p.hand.length, admin: p.id === this.adminId, bot: p.bot }));
     return {
       phase: this.phase,
       board: BOARD,
